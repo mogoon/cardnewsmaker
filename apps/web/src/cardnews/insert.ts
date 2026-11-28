@@ -2,10 +2,11 @@ import type { EditorCore } from "@/core";
 import {
 	AddTrackCommand,
 	BatchCommand,
+	DeleteElementsCommand,
 	InsertElementCommand,
 	type Command,
 } from "@/commands";
-import { AddMediaAssetCommand } from "@/commands/media";
+import { AddMediaAssetCommand, RemoveMediaAssetCommand } from "@/commands/media";
 import { UpdateProjectSettingsCommand } from "@/commands/project";
 import { loadFonts } from "@/fonts/google-fonts";
 import { processMediaAssets } from "@/media/processing";
@@ -20,6 +21,7 @@ import {
 	type MediaTime,
 } from "@/wasm";
 import { renderSlideBackground } from "./background";
+import { findPlacedCards, type CardPlacement, type CardTrackRole } from "./placement";
 import { CARD_CANVAS_SIZES, type CardDeckStyle, type CardSlide } from "./types";
 
 const PADDING_RATIO = 0.09;
@@ -149,22 +151,38 @@ export async function insertCardDeck({
 	editor,
 	slides,
 	style,
+	previous,
+	mode,
 	onProgress,
 }: {
 	editor: EditorCore;
 	slides: CardSlide[];
 	style: CardDeckStyle;
+	/** the project's last placement, if any */
+	previous: CardPlacement | undefined;
+	/** replace the previously placed cards, or add a new deck at the end */
+	mode: "replace" | "append";
 	onProgress?: (message: string) => void;
-}): Promise<void> {
+}): Promise<CardPlacement> {
 	const project = editor.project.getActive();
 	if (!project) throw new Error("열린 프로젝트가 없습니다.");
 	if (slides.length === 0) throw new Error("슬라이드가 없습니다.");
+
+	const scene = editor.scenes.getActiveScene();
+	const placed =
+		mode === "replace" ? findPlacedCards({ editor, placement: previous }) : null;
+	const replacing = placed !== null && placed.elements.length > 0;
 
 	const { width, height } = CARD_CANVAS_SIZES[style.ratio];
 	const padding = width * PADDING_RATIO;
 	const contentWidth = width - padding * 2;
 	const slideDuration = mediaTimeFromSeconds({ seconds: style.secondsPerSlide });
-	const baseTime = editor.timeline.getTotalDuration();
+	const baseTime = replacing
+		? placed.elements.reduce(
+				(min, element) => (element.startTime < min ? element.startTime : min),
+				placed.elements[0].startTime,
+			)
+		: editor.timeline.getTotalDuration();
 
 	onProgress?.("폰트 불러오는 중...");
 	await loadFonts({ families: [style.fontFamily] });
@@ -183,12 +201,43 @@ export async function insertCardDeck({
 		);
 	}
 
-	const metaTrack = new AddTrackCommand({ type: "text", index: 0 });
-	const bodyTrack = new AddTrackCommand({ type: "text", index: 0 });
-	const titleTrack = new AddTrackCommand({ type: "text", index: 0 });
-	commands.push(bodyTrack, titleTrack, metaTrack);
+	if (replacing) {
+		commands.push(
+			new DeleteElementsCommand({
+				elements: placed.elements.map(({ trackId, elementId }) => ({
+					trackId,
+					elementId,
+				})),
+			}),
+			...placed.removableMediaIds.map(
+				(assetId) =>
+					new RemoveMediaAssetCommand({ projectId: project.metadata.id, assetId }),
+			),
+		);
+	}
 
-	const mainTrackId = editor.scenes.getActiveScene().tracks.main.id;
+	// reuse the deck's text tracks when they still exist, so an update stays in place
+	const resolveTrack = (role: CardTrackRole): string => {
+		const existing = replacing ? placed.trackIds[role] : null;
+		if (existing) return existing;
+		const addTrack = new AddTrackCommand({ type: "text", index: 0 });
+		commands.push(addTrack);
+		return addTrack.getTrackId();
+	};
+	// each AddTrack goes to the top, so the last resolved ends up uppermost
+	const bodyTrackId = resolveTrack("body");
+	const titleTrackId = resolveTrack("title");
+	const badgeTrackId = style.badge.trim() ? resolveTrack("badge") : null;
+	const pageTrackId = style.showPageNumber ? resolveTrack("page") : null;
+
+	const newElementIds: string[] = [];
+	const newMediaIds: string[] = [];
+	const insert = (command: InsertElementCommand) => {
+		newElementIds.push(command.getElementId());
+		commands.push(command);
+	};
+
+	const mainTrackId = scene.tracks.main.id;
 	const textX = style.align === "center" ? 0 : -width / 2 + padding;
 
 	for (const [index, slide] of slides.entries()) {
@@ -212,8 +261,9 @@ export async function insertCardDeck({
 			projectId: project.metadata.id,
 			asset,
 		});
-		commands.push(
-			addMedia,
+		commands.push(addMedia);
+		newMediaIds.push(addMedia.getAssetId());
+		insert(
 			new InsertElementCommand({
 				placement: { mode: "explicit", trackId: mainTrackId },
 				element: buildElementFromMedia({
@@ -250,9 +300,9 @@ export async function insertCardDeck({
 		const top = -(titleHeight + gap + bodyHeight) / 2;
 
 		if (slide.title) {
-			commands.push(
+			insert(
 				new InsertElementCommand({
-					placement: { mode: "explicit", trackId: titleTrack.getTrackId() },
+					placement: { mode: "explicit", trackId: titleTrackId },
 					element: buildText({
 						name: `카드 ${index + 1} 제목`,
 						content: title,
@@ -272,9 +322,9 @@ export async function insertCardDeck({
 			);
 		}
 		if (slide.body) {
-			commands.push(
+			insert(
 				new InsertElementCommand({
-					placement: { mode: "explicit", trackId: bodyTrack.getTrackId() },
+					placement: { mode: "explicit", trackId: bodyTrackId },
 					element: buildText({
 						name: `카드 ${index + 1} 본문`,
 						content: body,
@@ -296,17 +346,25 @@ export async function insertCardDeck({
 
 		// badge (top-left) and page number (bottom-right)
 		const metaPx = width * META_SIZE_RATIO;
-		const metaParts: Array<{ text: string; align: "left" | "right"; x: number; y: number }> = [];
-		if (style.badge.trim()) {
+		const metaParts: Array<{
+			text: string;
+			align: "left" | "right";
+			x: number;
+			y: number;
+			trackId: string;
+		}> = [];
+		if (badgeTrackId) {
 			metaParts.push({
+				trackId: badgeTrackId,
 				text: style.badge.trim(),
 				align: "left",
 				x: -width / 2 + padding,
 				y: -height / 2 + padding,
 			});
 		}
-		if (style.showPageNumber) {
+		if (pageTrackId) {
 			metaParts.push({
+				trackId: pageTrackId,
 				text: `${index + 1} / ${slides.length}`,
 				align: "right",
 				x: width / 2 - padding,
@@ -314,9 +372,9 @@ export async function insertCardDeck({
 			});
 		}
 		for (const meta of metaParts) {
-			commands.push(
+			insert(
 				new InsertElementCommand({
-					placement: { mode: "explicit", trackId: metaTrack.getTrackId() },
+					placement: { mode: "explicit", trackId: meta.trackId },
 					element: buildText({
 						name: `카드 ${index + 1} ${meta.align === "left" ? "뱃지" : "페이지"}`,
 						content: meta.text,
@@ -338,4 +396,23 @@ export async function insertCardDeck({
 	}
 
 	editor.command.execute({ command: new BatchCommand(commands) });
+
+	// Remember this deck. When replacing, also keep the ids just deleted:
+	// undoing this update restores them and they must still be recognised.
+	const carried = replacing && previous ? previous : undefined;
+	return {
+		sceneId: scene.id,
+		elementIds: [...newElementIds, ...(replacing ? placed.elements.map((e) => e.elementId) : [])],
+		mediaIds: [...newMediaIds, ...(replacing ? placed.removableMediaIds : [])],
+		trackIds: {
+			title: unique([titleTrackId, ...(carried?.trackIds.title ?? [])]),
+			body: unique([bodyTrackId, ...(carried?.trackIds.body ?? [])]),
+			badge: unique([badgeTrackId, ...(carried?.trackIds.badge ?? [])]),
+			page: unique([pageTrackId, ...(carried?.trackIds.page ?? [])]),
+		},
+	};
+}
+
+function unique(values: Array<string | null>): string[] {
+	return [...new Set(values.filter((value): value is string => value !== null))];
 }

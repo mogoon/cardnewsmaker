@@ -35,6 +35,7 @@ import {
 import { readFileAsDataUrl } from "@/cardnews/background";
 import { exportCardsAsPngZip } from "@/cardnews/export";
 import { insertCardDeck } from "@/cardnews/insert";
+import { findPlacedCards } from "@/cardnews/placement";
 import { buildImagePrompt } from "@/cardnews/prompts";
 import { createSlide, useCardNewsStore } from "@/cardnews/store";
 import {
@@ -60,6 +61,11 @@ export function CardNewsView() {
 	const { form, style, slides, hashtags, caption } = store;
 	const [busy, setBusy] = useState<Busy>(null);
 	const isBusy = busy !== null;
+	const projectId = useEditor((e) => e.project.getActive()?.metadata.id ?? null);
+	const placement = projectId ? store.placements[projectId] : undefined;
+	const placedCount = useEditor(
+		(e) => findPlacedCards({ editor: e, placement })?.elements.length ?? 0,
+	);
 
 	const run = async (action: string, task: (step: (s: string) => void) => Promise<void>) => {
 		setBusy({ action, step: "" });
@@ -121,15 +127,24 @@ export function CardNewsView() {
 			}
 		});
 
-	const handleInsert = () =>
-		run("insert", async (step) => {
-			await insertCardDeck({
+	const handleInsert = (mode: "replace" | "append") =>
+		run(mode, async (step) => {
+			if (!projectId) throw new Error("열린 프로젝트가 없습니다.");
+			const state = useCardNewsStore.getState();
+			const next = await insertCardDeck({
 				editor,
-				slides: useCardNewsStore.getState().slides,
+				slides: state.slides,
 				style,
+				previous: state.placements[projectId],
+				mode,
 				onProgress: step,
 			});
-			toast.success("타임라인에 카드를 배치했습니다");
+			state.setPlacement(projectId, next);
+			toast.success(
+				mode === "replace" && placedCount > 0
+					? "타임라인의 카드를 업데이트했습니다"
+					: "타임라인에 카드를 배치했습니다",
+			);
 		});
 
 	const handleExportPng = () =>
@@ -349,10 +364,34 @@ export function CardNewsView() {
 						<Button variant="outline" onClick={store.addSlide} disabled={isBusy}>
 							+ 슬라이드 추가
 						</Button>
-						<Button onClick={handleInsert} disabled={isBusy || slides.length === 0}>
-							{busy?.action === "insert" && <Spinner className="mr-1" />}
-							{busy?.action === "insert" ? busy.step : "타임라인에 배치"}
+						<Button
+							onClick={() => handleInsert("replace")}
+							disabled={isBusy || slides.length === 0}
+						>
+							{busy?.action === "replace" && <Spinner className="mr-1" />}
+							{busy?.action === "replace"
+								? busy.step
+								: placedCount > 0
+									? "타임라인 업데이트"
+									: "타임라인에 배치"}
 						</Button>
+						{placedCount > 0 && (
+							<>
+								<p className="text-muted-foreground text-xs">
+									업데이트하면 이전에 배치한 카드 요소만 새로 바뀝니다. 직접 넣은
+									음악·자막·영상은 그대로 두지만, 카드 요소를 손으로 고친 내용은
+									사라집니다. (Ctrl+Z로 되돌릴 수 있어요)
+								</p>
+								<Button
+									variant="outline"
+									size="sm"
+									onClick={() => handleInsert("append")}
+									disabled={isBusy || slides.length === 0}
+								>
+									{busy?.action === "append" ? busy.step : "뒤에 새로 추가"}
+								</Button>
+							</>
+						)}
 						<Button variant="secondary" onClick={handleExportPng} disabled={isBusy}>
 							{busy?.action === "png" && <Spinner className="mr-1" />}
 							{busy?.action === "png" ? busy.step : "카드 PNG ZIP 내보내기"}

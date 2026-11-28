@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { generateUUID } from "@/utils/id";
+import type { CardPlacement } from "./placement";
 import {
 	PASTEL_BACKGROUNDS,
 	type CardDeckStyle,
@@ -23,6 +24,8 @@ interface CardNewsStore {
 	slides: CardSlide[];
 	hashtags: string[];
 	caption: string;
+	/** last timeline placement per project id */
+	placements: Record<string, CardPlacement>;
 	setForm: (patch: Partial<CardNewsForm>) => void;
 	setStyle: (patch: Partial<CardDeckStyle>) => void;
 	setSlides: (slides: CardSlide[]) => void;
@@ -31,6 +34,7 @@ interface CardNewsStore {
 	removeSlide: (id: string) => void;
 	moveSlide: (id: string, offset: -1 | 1) => void;
 	setMeta: (meta: { hashtags: string[]; caption: string }) => void;
+	setPlacement: (projectId: string, placement: CardPlacement) => void;
 }
 
 export function createSlide({
@@ -78,6 +82,7 @@ export const useCardNewsStore = create<CardNewsStore>()(
 			slides: [],
 			hashtags: [],
 			caption: "",
+			placements: {},
 			setForm: (patch) => set((s) => ({ form: { ...s.form, ...patch } })),
 			setStyle: (patch) => set((s) => ({ style: { ...s.style, ...patch } })),
 			setSlides: (slides) => set({ slides }),
@@ -103,6 +108,8 @@ export const useCardNewsStore = create<CardNewsStore>()(
 					return { slides };
 				}),
 			setMeta: ({ hashtags, caption }) => set({ hashtags, caption }),
+			setPlacement: (projectId, placement) =>
+				set((s) => ({ placements: { ...s.placements, [projectId]: placement } })),
 		}),
 		{
 			name: "cardnews-panel",
@@ -113,6 +120,7 @@ export const useCardNewsStore = create<CardNewsStore>()(
 				slides: s.slides.map(({ bgImage: _bgImage, ...slide }) => slide),
 				hashtags: s.hashtags,
 				caption: s.caption,
+				placements: s.placements,
 			}),
 		},
 	),
