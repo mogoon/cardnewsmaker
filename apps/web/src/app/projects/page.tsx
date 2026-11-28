@@ -16,6 +16,11 @@ import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useEditor } from "@/editor/use-editor";
 import { useProjectsStore } from "./store";
+import {
+	createCardProject,
+	useProjectHref,
+	useRefreshDeckProjectIds,
+} from "@/cardnews/project-links";
 import type {
 	TProjectMetadata,
 	TProjectSortKey,
@@ -89,6 +94,7 @@ export default function ProjectsPage() {
 	const { searchQuery, sortKey, sortOrder, viewMode } = useProjectsStore();
 	const editor = useEditor();
 	const sortOption: TProjectSortOption = `${sortKey}-${sortOrder}`;
+	useRefreshDeckProjectIds();
 
 	const isLoading = useEditor((e) => e.project.getIsLoading());
 	const isInitialized = useEditor((e) => e.project.getIsInitialized());
@@ -506,22 +512,31 @@ function NewProjectButton() {
 	const editor = useEditor();
 	const router = useRouter();
 
-	const handleCreateProject = async () => {
-		const projectId = await editor.project.createNewProject({
-			name: "New project",
-		});
-		router.push(`/editor/${projectId}`);
+	const create = async (kind: "cards" | "video") => {
+		try {
+			if (kind === "cards") {
+				router.push(`/cards/${await createCardProject({ editor })}`);
+			} else {
+				const projectId = await editor.project.createNewProject({ name: "새 영상" });
+				router.push(`/editor/${projectId}`);
+			}
+		} catch (error) {
+			toast.error("프로젝트를 만들지 못했습니다", {
+				description: error instanceof Error ? error.message : "다시 시도해 주세요",
+			});
+		}
 	};
 
 	return (
-		<Button
-			size="lg"
-			className="flex px-5 md:px-6"
-			onClick={handleCreateProject}
-		>
-			<span className="text-sm font-medium hidden md:block">New project</span>
-			<span className="text-sm font-medium block md:hidden">New</span>
-		</Button>
+		<div className="flex gap-2">
+			<Button size="lg" variant="outline" className="flex px-4" onClick={() => create("video")}>
+				<span className="text-sm font-medium">영상</span>
+			</Button>
+			<Button size="lg" className="flex px-5 md:px-6" onClick={() => create("cards")}>
+				<span className="text-sm font-medium hidden md:block">카드뉴스 만들기</span>
+				<span className="text-sm font-medium block md:hidden">카드뉴스</span>
+			</Button>
+		</div>
 	);
 }
 
@@ -549,6 +564,7 @@ function ProjectItem({
 	const durationLabel = formatProjectDuration({ duration: project.duration });
 	const isMultiSelect = selectedProjectCount > 1;
 	const isGridView = viewMode === "grid";
+	const href = useProjectHref({ projectId: project.id });
 
 	const handleRename = () => setIsRenameDialogOpen(true);
 	const handleDuplicate = async () => {
@@ -662,7 +678,7 @@ function ProjectItem({
 				className="size-5 shrink-0"
 			/>
 
-			<Link href={`/editor/${project.id}`} className="flex-1 min-w-0">
+			<Link href={href} className="flex-1 min-w-0">
 				{listRowContent}
 			</Link>
 
@@ -687,7 +703,7 @@ function ProjectItem({
 					<div className="group relative">
 						{isGridView ? (
 							<>
-								<Link href={`/editor/${project.id}`} className="block">
+								<Link href={href} className="block">
 									{gridContent}
 								</Link>
 
@@ -953,10 +969,7 @@ function EmptyState() {
 
 	const handleCreateProject = async () => {
 		try {
-			const projectId = await editor.project.createNewProject({
-				name: "New project",
-			});
-			router.push(`/editor/${projectId}`);
+			router.push(`/cards/${await createCardProject({ editor })}`);
 		} catch (error) {
 			toast.error("Failed to create project", {
 				description:
@@ -1000,15 +1013,15 @@ function EmptyState() {
 						className="text-muted-foreground size-8"
 					/>
 				</div>
-				<h3 className="text-lg font-medium">No projects yet</h3>
+				<h3 className="text-lg font-medium">아직 프로젝트가 없습니다</h3>
 				<p className="text-muted-foreground max-w-md">
-					Start creating your first project. Import media, edit, and export your
-					videos. All privately.
+					AI로 카드뉴스를 만들고, 필요하면 영상으로 이어서 편집하세요. 모든
+					작업은 이 브라우저 안에만 저장됩니다.
 				</p>
 			</div>
 			<Button size="lg" className="gap-2" onClick={handleCreateProject}>
 				<HugeiconsIcon icon={PlusSignIcon} />
-				Create your first project
+				첫 카드뉴스 만들기
 			</Button>
 		</div>
 	);

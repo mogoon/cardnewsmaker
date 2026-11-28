@@ -18,9 +18,15 @@ import {
 interface EditorProviderProps {
 	projectId: string;
 	children: React.ReactNode;
+	/** where to send the user when the project is missing and a new one is made */
+	routeBase?: "/editor" | "/cards";
 }
 
-export function EditorProvider({ projectId, children }: EditorProviderProps) {
+export function EditorProvider({
+	projectId,
+	children,
+	routeBase = "/editor",
+}: EditorProviderProps) {
 	const activeProject = useEditor((e) => e.project.getActiveOrNull());
 	const router = useRouter();
 	const [isLoading, setIsLoading] = useState(true);
@@ -59,7 +65,7 @@ export function EditorProvider({ projectId, children }: EditorProviderProps) {
 						const newProjectId = await editor.project.createNewProject({
 							name: "Untitled Project",
 						});
-						router.replace(`/editor/${newProjectId}`);
+						router.replace(`${routeBase}/${newProjectId}`);
 					} catch (_createErr) {
 						setError("Failed to create project");
 						setIsLoading(false);
@@ -85,7 +91,7 @@ export function EditorProvider({ projectId, children }: EditorProviderProps) {
 		return () => {
 			cancelled = true;
 		};
-	}, [projectId, router]);
+	}, [projectId, router, routeBase]);
 
 	if (error) {
 		return (

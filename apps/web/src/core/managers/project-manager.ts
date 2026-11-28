@@ -9,6 +9,8 @@ import type {
 } from "@/project/types";
 import type { ExportOptions, ExportResult, ExportState } from "@/export";
 import { storageService } from "@/services/storage/service";
+import { copyDecks } from "@/cardnews/deck-storage";
+import { forgetDecks } from "@/cardnews/store";
 import { toast } from "sonner";
 import { generateUUID } from "@/utils/id";
 import { UpdateProjectSettingsCommand } from "@/commands/project";
@@ -286,6 +288,7 @@ export class ProjectManager {
 					]),
 				),
 			);
+			await forgetDecks({ projectIds: uniqueIds });
 
 			const idSet = new Set(uniqueIds);
 			this.savedProjects = this.savedProjects.filter(
@@ -467,6 +470,13 @@ export class ProjectManager {
 					);
 				}),
 			);
+
+			await copyDecks({
+				pairs: duplicationPlans.map(({ sourceProjectId, newProjectId }) => ({
+					from: sourceProjectId,
+					to: newProjectId,
+				})),
+			});
 
 			for (const { newProject } of duplicationPlans) {
 				this.updateMetadata(newProject);

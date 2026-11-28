@@ -8,144 +8,13 @@ import {
 } from "@/commands";
 import { AddMediaAssetCommand, RemoveMediaAssetCommand } from "@/commands/media";
 import { UpdateProjectSettingsCommand } from "@/commands/project";
-import { loadFonts } from "@/fonts/google-fonts";
 import { processMediaAssets } from "@/media/processing";
-import { DEFAULTS } from "@/timeline/defaults";
 import { buildElementFromMedia } from "@/timeline/element-utils";
-import type { CreateTextElement } from "@/timeline";
-import { FONT_SIZE_SCALE_REFERENCE } from "@/text/typography";
-import { setCanvasLetterSpacing } from "@/text/layout";
-import {
-	addMediaTime,
-	mediaTimeFromSeconds,
-	type MediaTime,
-} from "@/wasm";
+import { addMediaTime, mediaTimeFromSeconds } from "@/wasm";
 import { renderSlideBackground } from "./background";
+import { buildSlideTexts, prepareDeckLayout } from "./layout";
 import { findPlacedCards, type CardPlacement, type CardTrackRole } from "./placement";
-import { CARD_CANVAS_SIZES, type CardDeckStyle, type CardSlide } from "./types";
-
-const PADDING_RATIO = 0.09;
-const TITLE_SIZE_RATIO = 0.064;
-const COVER_TITLE_SIZE_RATIO = 0.08;
-const BODY_SIZE_RATIO = 0.04;
-const META_SIZE_RATIO = 0.026;
-const TITLE_LINE_HEIGHT = 1.25;
-const BODY_LINE_HEIGHT = 1.6;
-const TITLE_BODY_GAP_RATIO = 0.045;
-
-type Measure = (args: { text: string; px: number; weight: string }) => number;
-
-function createMeasure({ fontFamily }: { fontFamily: string }): Measure {
-	const ctx = document.createElement("canvas").getContext("2d");
-	return ({ text, px, weight }) => {
-		if (!ctx) return text.length * px * 0.9;
-		ctx.font = `${weight} ${px}px "${fontFamily}", sans-serif`;
-		setCanvasLetterSpacing({ ctx, letterSpacingPx: 0 });
-		return ctx.measureText(text).width;
-	};
-}
-
-/** Wraps by measured width. Korean has few spaces, so break per character when a word overflows. */
-function wrapText({
-	text,
-	maxWidth,
-	px,
-	weight,
-	measure,
-}: {
-	text: string;
-	maxWidth: number;
-	px: number;
-	weight: string;
-	measure: Measure;
-}): string {
-	const fits = (line: string) => measure({ text: line, px, weight }) <= maxWidth;
-	const output: string[] = [];
-
-	for (const paragraph of text.replace(/\r\n/g, "\n").split("\n")) {
-		let line = "";
-		for (const token of paragraph.trim().split(/(\s+)/)) {
-			const candidate = line + token;
-			if (fits(candidate)) {
-				line = candidate;
-				continue;
-			}
-			if (line.trim()) {
-				output.push(line.trimEnd());
-				line = token.trimStart();
-			} else {
-				line = candidate;
-			}
-			if (fits(line)) continue;
-			// a single token wider than the line: split it by character
-			let chunk = "";
-			for (const char of line) {
-				if (!chunk || fits(chunk + char)) {
-					chunk += char;
-				} else {
-					output.push(chunk);
-					chunk = char;
-				}
-			}
-			line = chunk;
-		}
-		output.push(line.trimEnd());
-	}
-	return output.join("\n");
-}
-
-function pxToFontSize({ px, canvasHeight }: { px: number; canvasHeight: number }) {
-	return px / (canvasHeight / FONT_SIZE_SCALE_REFERENCE);
-}
-
-function buildText({
-	name,
-	content,
-	px,
-	weight,
-	lineHeight,
-	color,
-	align,
-	x,
-	y,
-	fontFamily,
-	canvasHeight,
-	startTime,
-	duration,
-}: {
-	name: string;
-	content: string;
-	px: number;
-	weight: "normal" | "bold";
-	lineHeight: number;
-	color: string;
-	align: "left" | "center" | "right";
-	x: number;
-	y: number;
-	fontFamily: string;
-	canvasHeight: number;
-	startTime: MediaTime;
-	duration: MediaTime;
-}): CreateTextElement {
-	return {
-		...DEFAULTS.text.element,
-		name,
-		startTime,
-		duration,
-		params: {
-			...DEFAULTS.text.element.params,
-			content,
-			fontFamily,
-			fontSize: pxToFontSize({ px, canvasHeight }),
-			fontWeight: weight,
-			color,
-			textAlign: align,
-			lineHeight,
-			"transform.positionX": x,
-			"transform.positionY": y,
-		},
-	};
-}
+import type { CardDeckStyle, CardSlide } from "./types";
 
 export async function insertCardDeck({
 	editor,
@@ -173,9 +42,6 @@ export async function insertCardDeck({
 		mode === "replace" ? findPlacedCards({ editor, placement: previous }) : null;
 	const replacing = placed !== null && placed.elements.length > 0;
 
-	const { width, height } = CARD_CANVAS_SIZES[style.ratio];
-	const padding = width * PADDING_RATIO;
-	const contentWidth = width - padding * 2;
 	const slideDuration = mediaTimeFromSeconds({ seconds: style.secondsPerSlide });
 	const baseTime = replacing
 		? placed.elements.reduce(
@@ -185,14 +51,14 @@ export async function insertCardDeck({
 		: editor.timeline.getTotalDuration();
 
 	onProgress?.("폰트 불러오는 중...");
-	await loadFonts({ families: [style.fontFamily] });
-	const measure = createMeasure({ fontFamily: style.fontFamily });
+	const layout = await prepareDeckLayout({ style });
+	const { width, height } = layout;
 
 	const commands: Command[] = [];
-	const sizeChanged =
+	if (
 		project.settings.canvasSize.width !== width ||
-		project.settings.canvasSize.height !== height;
-	if (sizeChanged) {
+		project.settings.canvasSize.height !== height
+	) {
 		commands.push(
 			new UpdateProjectSettingsCommand({
 				canvasSize: { width, height },
@@ -225,10 +91,12 @@ export async function insertCardDeck({
 		return addTrack.getTrackId();
 	};
 	// each AddTrack goes to the top, so the last resolved ends up uppermost
-	const bodyTrackId = resolveTrack("body");
-	const titleTrackId = resolveTrack("title");
-	const badgeTrackId = style.badge.trim() ? resolveTrack("badge") : null;
-	const pageTrackId = style.showPageNumber ? resolveTrack("page") : null;
+	const trackIds: Record<CardTrackRole, string | null> = {
+		body: resolveTrack("body"),
+		title: resolveTrack("title"),
+		badge: style.badge.trim() ? resolveTrack("badge") : null,
+		page: style.showPageNumber ? resolveTrack("page") : null,
+	};
 
 	const newElementIds: string[] = [];
 	const newMediaIds: string[] = [];
@@ -236,9 +104,7 @@ export async function insertCardDeck({
 		newElementIds.push(command.getElementId());
 		commands.push(command);
 	};
-
 	const mainTrackId = scene.tracks.main.id;
-	const textX = style.align === "center" ? 0 : -width / 2 + padding;
 
 	for (const [index, slide] of slides.entries()) {
 		onProgress?.(`카드 ${index + 1}/${slides.length} 배치 중...`);
@@ -247,7 +113,6 @@ export async function insertCardDeck({
 			b: mediaTimeFromSeconds({ seconds: style.secondsPerSlide * index }),
 		});
 
-		// background
 		const file = await renderSlideBackground({
 			slide,
 			width,
@@ -276,122 +141,25 @@ export async function insertCardDeck({
 			}),
 		);
 
-		// title + body, stacked and centred vertically as one block
-		const isCover = index === 0;
-		const titlePx = width * (isCover ? COVER_TITLE_SIZE_RATIO : TITLE_SIZE_RATIO);
-		const bodyPx = width * BODY_SIZE_RATIO;
-		const title = wrapText({
-			text: slide.title,
-			maxWidth: contentWidth,
-			px: titlePx,
-			weight: "bold",
-			measure,
+		const texts = buildSlideTexts({
+			layout,
+			slide,
+			index,
+			total: slides.length,
+			startTime,
+			duration: slideDuration,
 		});
-		const body = wrapText({
-			text: slide.body,
-			maxWidth: contentWidth,
-			px: bodyPx,
-			weight: "normal",
-			measure,
-		});
-		const titleHeight = slide.title ? title.split("\n").length * titlePx * TITLE_LINE_HEIGHT : 0;
-		const bodyHeight = slide.body ? body.split("\n").length * bodyPx * BODY_LINE_HEIGHT : 0;
-		const gap = titleHeight && bodyHeight ? width * TITLE_BODY_GAP_RATIO : 0;
-		const top = -(titleHeight + gap + bodyHeight) / 2;
-
-		if (slide.title) {
-			insert(
-				new InsertElementCommand({
-					placement: { mode: "explicit", trackId: titleTrackId },
-					element: buildText({
-						name: `카드 ${index + 1} 제목`,
-						content: title,
-						px: titlePx,
-						weight: "bold",
-						lineHeight: TITLE_LINE_HEIGHT,
-						color: slide.textColor,
-						align: style.align,
-						x: textX,
-						y: top + titleHeight / 2,
-						fontFamily: style.fontFamily,
-						canvasHeight: height,
-						startTime,
-						duration: slideDuration,
+		for (const role of ["title", "body", "badge", "page"] as const) {
+			const element = texts[role];
+			const trackId = trackIds[role];
+			if (element && trackId) {
+				insert(
+					new InsertElementCommand({
+						placement: { mode: "explicit", trackId },
+						element,
 					}),
-				}),
-			);
-		}
-		if (slide.body) {
-			insert(
-				new InsertElementCommand({
-					placement: { mode: "explicit", trackId: bodyTrackId },
-					element: buildText({
-						name: `카드 ${index + 1} 본문`,
-						content: body,
-						px: bodyPx,
-						weight: "normal",
-						lineHeight: BODY_LINE_HEIGHT,
-						color: slide.textColor,
-						align: style.align,
-						x: textX,
-						y: top + titleHeight + gap + bodyHeight / 2,
-						fontFamily: style.fontFamily,
-						canvasHeight: height,
-						startTime,
-						duration: slideDuration,
-					}),
-				}),
-			);
-		}
-
-		// badge (top-left) and page number (bottom-right)
-		const metaPx = width * META_SIZE_RATIO;
-		const metaParts: Array<{
-			text: string;
-			align: "left" | "right";
-			x: number;
-			y: number;
-			trackId: string;
-		}> = [];
-		if (badgeTrackId) {
-			metaParts.push({
-				trackId: badgeTrackId,
-				text: style.badge.trim(),
-				align: "left",
-				x: -width / 2 + padding,
-				y: -height / 2 + padding,
-			});
-		}
-		if (pageTrackId) {
-			metaParts.push({
-				trackId: pageTrackId,
-				text: `${index + 1} / ${slides.length}`,
-				align: "right",
-				x: width / 2 - padding,
-				y: height / 2 - padding,
-			});
-		}
-		for (const meta of metaParts) {
-			insert(
-				new InsertElementCommand({
-					placement: { mode: "explicit", trackId: meta.trackId },
-					element: buildText({
-						name: `카드 ${index + 1} ${meta.align === "left" ? "뱃지" : "페이지"}`,
-						content: meta.text,
-						px: metaPx,
-						weight: "bold",
-						lineHeight: 1.2,
-						color: slide.textColor,
-						align: meta.align,
-						x: meta.x,
-						y: meta.y,
-						fontFamily: style.fontFamily,
-						canvasHeight: height,
-						startTime,
-						duration: slideDuration,
-					}),
-				}),
-			);
+				);
+			}
 		}
 	}
 
@@ -400,15 +168,20 @@ export async function insertCardDeck({
 	// Remember this deck. When replacing, also keep the ids just deleted:
 	// undoing this update restores them and they must still be recognised.
 	const carried = replacing && previous ? previous : undefined;
+	const roleIds = (role: CardTrackRole) =>
+		unique([trackIds[role], ...(carried?.trackIds[role] ?? [])]);
 	return {
 		sceneId: scene.id,
-		elementIds: [...newElementIds, ...(replacing ? placed.elements.map((e) => e.elementId) : [])],
+		elementIds: [
+			...newElementIds,
+			...(replacing ? placed.elements.map((element) => element.elementId) : []),
+		],
 		mediaIds: [...newMediaIds, ...(replacing ? placed.removableMediaIds : [])],
 		trackIds: {
-			title: unique([titleTrackId, ...(carried?.trackIds.title ?? [])]),
-			body: unique([bodyTrackId, ...(carried?.trackIds.body ?? [])]),
-			badge: unique([badgeTrackId, ...(carried?.trackIds.badge ?? [])]),
-			page: unique([pageTrackId, ...(carried?.trackIds.page ?? [])]),
+			title: roleIds("title"),
+			body: roleIds("body"),
+			badge: roleIds("badge"),
+			page: roleIds("page"),
 		},
 	};
 }
