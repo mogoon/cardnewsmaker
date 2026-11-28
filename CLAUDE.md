@@ -42,7 +42,7 @@ cd apps/web && npx -y bun@1.2.18 x opennextjs-cloudflare deploy
 
 - `tsc`에는 OpenCut 원본에서 온 에러가 남아 있다(`actions/keybindings/persistence.ts`, `services/storage/migrations/*`, `stickers/providers`, `__tests__`). 새 코드에서 에러가 늘지 않았는지만 확인할 것. 그래서 `next.config.ts`에 `ignoreBuildErrors: true`가 있다.
 - `next.config.ts`에 `withContentCollections` 같은 래퍼를 다시 넣지 말 것 — OpenNext가 config를 Worker에 번들하면서 fdir 의존성 때문에 빌드가 깨진다.
-- Worker 크기 제한(유료 10MB gzip, 현재 약 3.3MB)을 의식할 것. 서버 쪽 의존성 추가는 신중히.
+- Worker 크기 제한(유료 10MB gzip, Next 16.4 기준 약 4.7MB)을 의식할 것. 서버 쪽 의존성 추가는 신중히.
 - 정식 주소는 cuepoint.cc 하나로 유지 — 프로젝트가 출처(origin)별 IndexedDB에 저장되므로 도메인을 늘리면 사용자 데이터가 갈린다.
 - 텍스트 요소 좌표는 캔버스 중심 기준 px, 글자 크기는 `fontSize × 캔버스높이 / 90` px (`FONT_SIZE_SCALE_REFERENCE`). 이미지는 contain으로 그려지므로 배경은 캔버스 크기 PNG로 미리 만들어 넣는다(`cardnews/background.ts`).
 - 타임라인 변경은 Command(`InsertElementCommand`, `AddTrackCommand`, `AddMediaAssetCommand` …)를 `BatchCommand`로 묶어 되돌리기 한 번에 취소되게 한다.
