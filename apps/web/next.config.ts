@@ -1,6 +1,20 @@
 import type { NextConfig } from "next";
 
+// Baseline headers for every response. API keys live in localStorage, so the
+// app must not be framed by other sites and must not sniff content types.
+const SECURITY_HEADERS = [
+	{ key: "X-Content-Type-Options", value: "nosniff" },
+	{ key: "X-Frame-Options", value: "DENY" },
+	{ key: "Content-Security-Policy", value: "frame-ancestors 'none'; object-src 'none'; base-uri 'self'" },
+	{ key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+	{ key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=()" },
+	{ key: "Strict-Transport-Security", value: "max-age=31536000; includeSubDomains" },
+];
+
 const nextConfig: NextConfig = {
+	async headers() {
+		return [{ source: "/:path*", headers: SECURITY_HEADERS }];
+	},
 	compiler: {
 		removeConsole: process.env.NODE_ENV === "production",
 	},

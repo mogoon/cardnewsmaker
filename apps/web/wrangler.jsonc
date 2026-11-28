@@ -14,6 +14,14 @@
       "service": "cardnews"
     }
   ],
+  // per-IP limit for /api/cardnews/* (see src/cardnews/server-guard.ts)
+  "ratelimits": [
+    {
+      "name": "CARDNEWS_AI_LIMITER",
+      "namespace_id": "1001",
+      "simple": { "limit": 30, "period": 60 }
+    }
+  ],
   "routes": [{ "pattern": "cuepoint.cc", "custom_domain": true }],
   "vars": {
     "NEXT_PUBLIC_SITE_URL": "https://cuepoint.cc"

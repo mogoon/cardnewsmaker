@@ -1,8 +1,12 @@
 import { z } from "zod";
 import { webEnv } from "@/env/web";
+import { checkAiRateLimit, resolveApiKey } from "@/cardnews/server-guard";
 
 const GEMINI_IMAGE_MODEL = "gemini-2.5-flash-image";
 const MAX_RETRIES = 3;
+// the data URL is rendered and stored by the client: accept image payloads only
+const ALLOWED_IMAGE_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
+const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
 
 const requestSchema = z.object({
 	prompt: z.string().trim().min(1).max(4000),
@@ -14,8 +18,14 @@ function wait({ ms }: { ms: number }) {
 }
 
 export async function POST(request: Request) {
-	const apiKey =
-		request.headers.get("x-gemini-key")?.trim() || webEnv.GEMINI_API_KEY;
+	const limited = await checkAiRateLimit(request);
+	if (limited) return limited;
+
+	const apiKey = resolveApiKey({
+		request,
+		userKeyHeader: "x-gemini-key",
+		serverKey: webEnv.GEMINI_API_KEY,
+	});
 	if (!apiKey) {
 		return Response.json(
 			{ error: "Gemini API 키가 설정되지 않았습니다." },
@@ -76,7 +86,7 @@ export async function POST(request: Request) {
 		const parts: Array<{ inlineData?: { mimeType: string; data: string } }> =
 			data?.candidates?.[0]?.content?.parts ?? [];
 		const image = parts.find((part) => part.inlineData)?.inlineData;
-		if (!image) {
+		if (!image || !ALLOWED_IMAGE_TYPES.has(image.mimeType) || !BASE64.test(image.data)) {
 			return Response.json(
 				{ error: "이미지가 생성되지 않았습니다." },
 				{ status: 502 },

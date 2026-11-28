@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { webEnv } from "@/env/web";
+import { checkAiRateLimit, resolveApiKey } from "@/cardnews/server-guard";
 import { buildDeckPrompt, buildDeckTool } from "@/cardnews/prompts";
 
 const requestSchema = z.object({
@@ -24,8 +25,14 @@ const deckSchema = z.object({
 });
 
 export async function POST(request: Request) {
-	const apiKey =
-		request.headers.get("x-anthropic-key")?.trim() || webEnv.ANTHROPIC_API_KEY;
+	const limited = await checkAiRateLimit(request);
+	if (limited) return limited;
+
+	const apiKey = resolveApiKey({
+		request,
+		userKeyHeader: "x-anthropic-key",
+		serverKey: webEnv.ANTHROPIC_API_KEY,
+	});
 	if (!apiKey) {
 		return Response.json(
 			{ error: "Anthropic API 키가 설정되지 않았습니다." },
